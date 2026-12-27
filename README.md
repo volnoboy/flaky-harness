@@ -17,7 +17,7 @@ With a key in `.env` (copy `.env.example`): `set -a; source .env; set +a`
 
 ## Use
 
-    python -m harness tests/test_local.py::test_slow_worker
+    python -m harness tests/test_local.py::test_slow_worker --runs 20
     python -m harness tests/test_local.py::test_slow_worker --analyze
     pytest -m "not network"
 
@@ -26,7 +26,7 @@ Don't run them hundreds of times in a row: you may be rate limited.
 
 ## Roadmap
 
-1. Repeat runs, pass ratio, timings
+1. Repeat runs, pass ratio, timings (done)
 2. Failure fingerprints (--junitxml)
 3. Conditions: parallel, random order, CPU load
 4. Wait-time probing
