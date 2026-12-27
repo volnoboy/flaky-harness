@@ -1,0 +1,20 @@
+[project]
+name = "flaky-harness"
+version = "0.1.0"
+description = "Finds out why a pytest test is flaky."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "anthropic>=1.0",
+    "pytest>=8",
+    "requests>=2.32",
+]
+
+[tool.uv]
+# A project to run from its folder, not a package to build.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["network: calls a public API"]

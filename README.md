@@ -4,14 +4,17 @@ Finds out why a pytest test is flaky.
 
 ## Setup
 
-    python -m venv .venv && source .venv/bin/activate
-    pip install -r requirements.txt
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
+
+    uv sync
+
+`uv run` also syncs by itself, so there is no environment to activate.
 
 For `--analyze`, sign in to the Claude API:
 
     ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 
-With a key in `.env` (copy `.env.example`): `set -a; source .env; set +a`
+With a key in `.env` (copy `.env.example`), add `--env-file .env` after `uv run`.
 
 `--fix` sends the report and any project file the agent reads to the API. It edits a
 temporary copy and writes `fix.patch`, but it **runs model-written code on your machine**
@@ -21,12 +24,12 @@ with your permissions. Use a container if that is a concern.
 
 ## Use
 
-    python -m harness tests/test_local.py::test_slow_worker --runs 20
-    python -m harness tests/test_local.py::test_slow_worker --analyze
-    python -m harness tests/test_order.py::test_reads_cache --runs 20 --conditions alone,suite,random
-    python -m harness tests/test_local.py::test_slow_worker --runs 40 --probe
-    python -m harness tests/test_local.py::test_slow_worker --runs 20 --fix
-    pytest -m "not network"
+    uv run python -m harness tests/test_local.py::test_slow_worker --runs 20
+    uv run python -m harness tests/test_local.py::test_slow_worker --analyze
+    uv run python -m harness tests/test_order.py::test_reads_cache --runs 20 --conditions alone,suite,random
+    uv run python -m harness tests/test_local.py::test_slow_worker --runs 40 --probe
+    uv run python -m harness tests/test_local.py::test_slow_worker --runs 20 --fix
+    uv run pytest -m "not network"
 
 The network tests call jsonplaceholder, Open-Meteo, PokeAPI and httpbin.
 Don't run them hundreds of times in a row: you may be rate limited.
