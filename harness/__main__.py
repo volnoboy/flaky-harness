@@ -13,6 +13,7 @@ from collections import Counter
 from typing import NamedTuple
 
 from harness import conditions
+from harness.probe import probe
 from harness.fingerprint import parse_report
 
 PASS, FAIL, ERROR, TIMEOUT = "passed", "failed", "harness error", "timed out"
@@ -27,11 +28,12 @@ class Result(NamedTuple):
     condition: str = "alone"
 
 
-def run_once(test_id, timeout=60, condition="alone", suite=None, seed=0):
+def run_once(test_id, timeout=60, condition="alone", suite=None, seed=0,
+             cwd=None, extra_env=None):
     """Run the test in a fresh process, under one condition."""
     in_suite = condition in ("suite", "random")
     args = [suite or os.path.dirname(test_id.split("::")[0]) or "."] if in_suite else [test_id]
-    env = dict(os.environ)
+    env = {**os.environ, **(extra_env or {})}
     if condition == "random":
         args += ["-p", "harness.shuffle"]
         env["FLAKY_SHUFFLE_SEED"] = str(seed)
@@ -46,7 +48,7 @@ def run_once(test_id, timeout=60, condition="alone", suite=None, seed=0):
         try:
             proc = subprocess.run(
                 [sys.executable, "-m", "pytest", *args, "-q", f"--junitxml={report}"],
-                capture_output=True, text=True, timeout=timeout, env=env,
+                capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd,
             )
         except subprocess.TimeoutExpired:
             seconds = time.perf_counter() - start
@@ -147,6 +149,28 @@ def summarize(results):
     return "\n".join(lines)
 
 
+def probe_failures(results, args):
+    """Probe each distinct failing line under the condition where it failed most."""
+    seen = {}
+    for r in results:
+        for f in r.failures:
+            seen.setdefault((f.error, f.location), (f, Counter()))[1][r.condition] += 1
+
+    package_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for failure, where in seen.values():
+        condition = where.most_common(1)[0][0]
+
+        def run(cwd, log, condition=condition):
+            python_path = os.pathsep.join(
+                p for p in (package_parent, os.environ.get("PYTHONPATH")) if p)
+            return run_once(args.test_id, args.timeout, condition, args.suite,
+                            random.randrange(10**6), cwd=cwd,
+                            extra_env={"FLAKY_PROBE_LOG": log, "PYTHONPATH": python_path})
+
+        print(f"\nprobing under '{condition}', {args.runs} runs per value ...", flush=True)
+        print("\n".join(probe(failure, args.runs, run)))
+
+
 def positive_int(text):
     value = int(text)
     if value < 1:
@@ -164,9 +188,13 @@ def main(argv=None):
                         help=f"comma-separated: {', '.join(conditions.NAMES)}, or all")
     parser.add_argument("--suite", help="what suite and random run (default: the test's folder)")
     parser.add_argument("--seed", type=int, help="repeat an earlier run order")
+    parser.add_argument("--probe", action="store_true",
+                        help="find out how long a failing wait needs to be")
     parser.add_argument("--analyze", action="store_true",
                         help="send the first failed run's output to Claude")
     args = parser.parse_args(argv)
+    if args.probe and os.path.isabs(args.test_id):
+        parser.error("--probe needs a test path relative to the project folder")
 
     names = list(conditions.NAMES) if args.conditions == "all" else args.conditions.split(",")
     unknown = set(names) - set(conditions.NAMES)
@@ -197,6 +225,9 @@ def main(argv=None):
             examples.setdefault(r.outcome, r.output)
     for outcome, output in examples.items():
         print(f"\n--- first run that {outcome} ---\n{output}")
+
+    if args.probe:
+        probe_failures(results, args)
 
     if args.analyze and FAIL in examples:
         from harness.claude import analyze

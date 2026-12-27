@@ -3,6 +3,7 @@ import subprocess
 
 from harness.__main__ import ERROR, FAIL, PASS, TIMEOUT, Result, fisher_p, run_once, summarize
 from harness.fingerprint import fingerprint
+from harness.probe import find_wait, rewrite
 
 
 def test_broken_runs_are_harness_errors(monkeypatch):
@@ -72,3 +73,23 @@ def test_suite_run_judges_only_the_target(tmp_path, monkeypatch):
 def test_fisher_separates_real_gaps_from_noise():
     assert fisher_p(0, 20, 20, 20) < 0.001
     assert fisher_p(5, 20, 7, 20) > 0.05
+
+
+SLEEPY = """import time
+def test_x():
+    done = []
+    time.sleep(0.1)
+    assert done
+"""
+
+
+def test_find_wait_looks_back_for_a_sleep():
+    wait = find_wait(SLEEPY, 5)
+    assert (wait.kind, wait.line, wait.seconds) == ("sleep", 4, 0.1)
+
+
+def test_rewrite_changes_the_limit_without_moving_lines():
+    source = "def test_x():\n    assert event.wait(timeout=0.2), 'é'\n"
+    new = rewrite(source, find_wait(source, 2), 5.0, measure=True)
+    assert "timed(lambda: event.wait(timeout=5.0)), 'é'" in new
+    assert new.count("\n") == source.count("\n")
