@@ -27,7 +27,7 @@ Don't run them hundreds of times in a row: you may be rate limited.
 ## Roadmap
 
 1. Repeat runs, pass ratio, timings (done)
-2. Failure fingerprints (--junitxml)
+2. Failure fingerprints (done)
 3. Conditions: parallel, random order, CPU load
 4. Wait-time probing
 5. Agent that proposes a fix and verifies it
