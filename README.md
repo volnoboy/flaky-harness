@@ -1,1 +1,33 @@
 # flaky-harness
+
+Finds out why a pytest test is flaky.
+
+## Setup
+
+    python -m venv .venv && source .venv/bin/activate
+    pip install -r requirements.txt
+
+For `--analyze`, sign in to the Claude API:
+
+    ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+
+With a key in `.env` (copy `.env.example`): `set -a; source .env; set +a`
+
+`--analyze` sends the test output (which may include source lines and values) to the API.
+
+## Use
+
+    python -m harness tests/test_local.py::test_slow_worker
+    python -m harness tests/test_local.py::test_slow_worker --analyze
+    pytest -m "not network"
+
+The network tests call jsonplaceholder, Open-Meteo, PokeAPI and httpbin.
+Don't run them hundreds of times in a row: you may be rate limited.
+
+## Roadmap
+
+1. Repeat runs, pass ratio, timings
+2. Failure fingerprints (--junitxml)
+3. Conditions: parallel, random order, CPU load
+4. Wait-time probing
+5. Agent that proposes a fix and verifies it
