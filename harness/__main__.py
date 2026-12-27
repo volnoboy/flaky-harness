@@ -171,6 +171,30 @@ def probe_failures(results, args):
         print("\n".join(probe(failure, args.runs, run)))
 
 
+def fix_test(results, names, args):
+    """Hand the problem to the agent and save what it changed as a patch."""
+    from harness.agent import fix
+
+    def run_report(cwd):
+        # Don't hand API credentials to code the model has edited.
+        env = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""}
+        again = [run_once(args.test_id, args.timeout, name, args.suite,
+                          random.randrange(10**6), cwd=cwd, extra_env=env)
+                 for _ in range(args.runs) for name in names]
+        again.sort(key=lambda r: names.index(r.condition))
+        return summarize(again), all(r.outcome == PASS for r in again)
+
+    failed = next(r for r in results if r.outcome != PASS)
+    report = f"{summarize(results)}\n\nfirst failing run:\n{failed.output[-8000:]}"
+    print("\nasking the agent for a fix ...", flush=True)
+    patch, summary = fix(args.test_id, report, run_report)
+    print(f"\n{summary}")
+    if patch:
+        with open("fix.patch", "w") as file:
+            file.write(patch)
+        print(f"\n{patch}\nsaved to fix.patch. Apply it with: git apply fix.patch")
+
+
 def positive_int(text):
     value = int(text)
     if value < 1:
@@ -190,11 +214,13 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, help="repeat an earlier run order")
     parser.add_argument("--probe", action="store_true",
                         help="find out how long a failing wait needs to be")
+    parser.add_argument("--fix", action="store_true",
+                        help="let Claude try a fix on a copy (runs model-written code)")
     parser.add_argument("--analyze", action="store_true",
                         help="send the first failed run's output to Claude")
     args = parser.parse_args(argv)
-    if args.probe and os.path.isabs(args.test_id):
-        parser.error("--probe needs a test path relative to the project folder")
+    if (args.probe or args.fix) and os.path.isabs(args.test_id):
+        parser.error("--probe and --fix need a test path relative to the project folder")
 
     names = list(conditions.NAMES) if args.conditions == "all" else args.conditions.split(",")
     unknown = set(names) - set(conditions.NAMES)
@@ -228,6 +254,14 @@ def main(argv=None):
 
     if args.probe:
         probe_failures(results, args)
+
+    if args.fix:
+        if not examples:
+            print("\nnothing failed, so there is nothing to fix")
+        elif ERROR in examples:
+            print("\nfix the harness errors first")
+        else:
+            fix_test(results, names, args)
 
     if args.analyze and FAIL in examples:
         from harness.claude import analyze
