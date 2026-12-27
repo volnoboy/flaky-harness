@@ -47,14 +47,35 @@ def fingerprint(message, traceback):
     return Failure(error, f"{path}:{line}", normalize(message))
 
 
-def parse_report(xml_path):
-    """Return (failures, seconds spent in the tests) from a JUnit XML file."""
-    root = ET.parse(xml_path).getroot()
-    seconds = sum(float(case.get("time", 0)) for case in root.iter("testcase"))
+def matches(case, target):
+    """Is this JUnit testcase the test named by target (path::Class::name)?"""
+    path, *parts = target.split("::")
+    module = path.removesuffix(".py").replace("/", ".").removeprefix("..")
+    classname, name = case.get("classname", ""), case.get("name", "")
+    if not path.endswith(".py"):
+        return True
+    if not parts:
+        return classname == module or classname.startswith(module + ".")
+    *classes, wanted = parts
+    return classname == ".".join([module, *classes]) and (
+        name == wanted or name.startswith(wanted + "[")
+    )
+
+
+class Report(NamedTuple):
+    ran: int          # matching tests that were not skipped
+    failures: list
+    seconds: float    # time pytest measured for the matching tests
+
+
+def parse_report(xml_path, target):
+    """Read the results for target from a JUnit XML file."""
+    cases = [c for c in ET.parse(xml_path).getroot().iter("testcase") if matches(c, target)]
     failures = [
         fingerprint(node.get("message", ""), node.text or "")
-        for case in root.iter("testcase")
+        for case in cases
         for node in case
         if node.tag in ("failure", "error")
     ]
-    return failures, seconds
+    ran = sum(case.find("skipped") is None for case in cases)
+    return Report(ran, failures, sum(float(c.get("time", 0)) for c in cases))

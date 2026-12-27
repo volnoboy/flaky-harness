@@ -1,6 +1,9 @@
-"""Run one test many times. Usage: python -m harness TEST_ID [--runs N]"""
+"""Run one test many times. Usage: python -m harness TEST_ID [--runs N] [--conditions LIST]"""
 import argparse
+import contextlib
+import math
 import os
+import random
 import statistics
 import subprocess
 import sys
@@ -9,6 +12,7 @@ import time
 from collections import Counter
 from typing import NamedTuple
 
+from harness import conditions
 from harness.fingerprint import parse_report
 
 PASS, FAIL, ERROR, TIMEOUT = "passed", "failed", "harness error", "timed out"
@@ -20,28 +24,93 @@ class Result(NamedTuple):
     output: str
     failures: tuple = ()     # fingerprints, see harness/fingerprint.py
     test_seconds: float = None  # time pytest measured for the test itself
+    condition: str = "alone"
 
 
-def run_once(test_id, timeout=60):
-    """Run the test in a fresh process."""
-    with tempfile.TemporaryDirectory() as folder:
+def run_once(test_id, timeout=60, condition="alone", suite=None, seed=0):
+    """Run the test in a fresh process, under one condition."""
+    in_suite = condition in ("suite", "random")
+    args = [suite or os.path.dirname(test_id.split("::")[0]) or "."] if in_suite else [test_id]
+    env = dict(os.environ)
+    if condition == "random":
+        args += ["-p", "harness.shuffle"]
+        env["FLAKY_SHUFFLE_SEED"] = str(seed)
+    around = {
+        "load": conditions.cpu_load,
+        "parallel": lambda: conditions.copies(test_id),
+    }.get(condition, contextlib.nullcontext)
+
+    with tempfile.TemporaryDirectory() as folder, around():
         report = os.path.join(folder, "report.xml")
         start = time.perf_counter()
         try:
             proc = subprocess.run(
-                [sys.executable, "-m", "pytest", test_id, "-q", f"--junitxml={report}"],
-                capture_output=True, text=True, timeout=timeout,
+                [sys.executable, "-m", "pytest", *args, "-q", f"--junitxml={report}"],
+                capture_output=True, text=True, timeout=timeout, env=env,
             )
         except subprocess.TimeoutExpired:
             seconds = time.perf_counter() - start
-            return Result(TIMEOUT, seconds, f"no result after {timeout}s")
+            return Result(TIMEOUT, seconds, f"no result after {timeout}s", condition=condition)
         seconds = time.perf_counter() - start
+        output = proc.stdout + proc.stderr
+        if condition == "random":
+            output = f"shuffle seed: {seed}\n{output}"
+
         # pytest: 0 = passed, 1 = tests failed, anything else = it could not run them
-        outcome = {0: PASS, 1: FAIL}.get(proc.returncode, ERROR)
-        failures, test_seconds = (), None
-        if outcome != ERROR and os.path.exists(report):
-            failures, test_seconds = parse_report(report)
-    return Result(outcome, seconds, proc.stdout + proc.stderr, tuple(failures), test_seconds)
+        if proc.returncode not in (0, 1) or not os.path.exists(report):
+            return Result(ERROR, seconds, output, condition=condition)
+        # In a suite, only the target test counts, whatever the others did.
+        found = parse_report(report, test_id)
+
+    if found.failures:
+        outcome = FAIL
+    elif found.ran:
+        outcome = PASS
+    else:
+        outcome = ERROR
+        output = f"{test_id} was skipped or not found in this run\n{output}"
+    return Result(outcome, seconds, output, tuple(found.failures), found.seconds, condition)
+
+
+def fisher_p(fail_a, total_a, fail_b, total_b):
+    """Chance of a gap this big if both conditions fail equally often (Fisher exact)."""
+    fails, total = fail_a + fail_b, total_a + total_b
+
+    def probability(k):
+        return math.comb(total_a, k) * math.comb(total_b, fails - k) / math.comb(total, fails)
+
+    seen = probability(fail_a)
+    possible = range(max(0, fails - total_b), min(fails, total_a) + 1)
+    return min(1.0, sum(p for p in map(probability, possible) if p <= seen * (1 + 1e-9)))
+
+
+def compare(results):
+    """One line per condition, each compared with the first."""
+    groups = {}
+    for r in results:
+        groups.setdefault(r.condition, []).append(r)
+    if len(groups) < 2:
+        return []
+
+    lines = ["", "by condition (hung runs count as failed):"]
+    baseline = None
+    for name, group in groups.items():
+        judged = [r for r in group if r.outcome != ERROR]
+        fails = sum(r.outcome != PASS for r in judged)
+        if not judged:
+            lines.append(f"  {name:9} could not run")
+            continue
+        line = f"  {name:9} {fails}/{len(judged)} failed ({fails / len(judged):.0%})"
+        times = [r.test_seconds for r in judged if r.test_seconds is not None]
+        if times:
+            line += f", median test {statistics.median(times):.2f}s"
+        if baseline is None:
+            baseline = (name, fails, len(judged))
+        elif fisher_p(baseline[1], baseline[2], fails, len(judged)) < 0.05:
+            line += f"  <- differs from {baseline[0]}"
+        lines.append(line)
+    lines.append("  Unmarked gaps may be chance. More runs can show smaller ones.")
+    return lines
 
 
 def timing(label, values):
@@ -67,6 +136,8 @@ def summarize(results):
     if measured:
         lines.append(timing("test duration", measured))
 
+    lines += compare(results)
+
     places = Counter(f for r in results for f in r.failures)
     if places:
         lines.append(f"\ndistinct failures: {len(places)}")
@@ -89,15 +160,33 @@ def main(argv=None):
     parser.add_argument("--runs", type=positive_int, default=1)
     parser.add_argument("--timeout", type=float, default=60,
                         help="seconds before a run counts as hung")
+    parser.add_argument("--conditions", default="alone",
+                        help=f"comma-separated: {', '.join(conditions.NAMES)}, or all")
+    parser.add_argument("--suite", help="what suite and random run (default: the test's folder)")
+    parser.add_argument("--seed", type=int, help="repeat an earlier run order")
     parser.add_argument("--analyze", action="store_true",
                         help="send the first failed run's output to Claude")
     args = parser.parse_args(argv)
 
+    names = list(conditions.NAMES) if args.conditions == "all" else args.conditions.split(",")
+    unknown = set(names) - set(conditions.NAMES)
+    if unknown:
+        parser.error(f"unknown condition: {', '.join(sorted(unknown))}")
+
+    seed = random.randrange(10**6) if args.seed is None else args.seed
+    rng = random.Random(seed)
+    print(f"seed: {seed}")
+
     results = []
-    for number in range(1, args.runs + 1):
-        result = run_once(args.test_id, args.timeout)
-        results.append(result)
-        print(f"run {number}/{args.runs}: {result.outcome} ({result.seconds:.2f}s)", flush=True)
+    total = args.runs * len(names)
+    for _ in range(args.runs):
+        # Mix the order every round, so a busy moment does not hit only one condition.
+        for name in rng.sample(names, len(names)):
+            result = run_once(args.test_id, args.timeout, name, args.suite, rng.randrange(10**6))
+            results.append(result)
+            print(f"run {len(results)}/{total} {name}: {result.outcome} "
+                  f"({result.seconds:.2f}s)", flush=True)
+    results.sort(key=lambda r: names.index(r.condition))
 
     print("\n" + summarize(results))
 

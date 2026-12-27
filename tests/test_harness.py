@@ -1,18 +1,16 @@
 """Tests for the harness itself."""
 import subprocess
 
-from harness.__main__ import ERROR, FAIL, PASS, TIMEOUT, Result, run_once, summarize
+from harness.__main__ import ERROR, FAIL, PASS, TIMEOUT, Result, fisher_p, run_once, summarize
 from harness.fingerprint import fingerprint
 
 
-def fake_run(returncode):
-    return lambda *a, **k: subprocess.CompletedProcess(a, returncode, "", "")
-
-
-def test_exit_codes_are_classified(monkeypatch):
-    for code, expected in [(0, PASS), (1, FAIL), (2, ERROR), (5, ERROR)]:
-        monkeypatch.setattr(subprocess, "run", fake_run(code))
-        assert run_once("x")[0] == expected
+def test_broken_runs_are_harness_errors(monkeypatch):
+    for code in (2, 5):
+        monkeypatch.setattr(
+            subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, code, "", "")
+        )
+        assert run_once("x")[0] == ERROR
 
 
 def test_hung_run_is_a_timeout(monkeypatch):
@@ -56,3 +54,21 @@ def test_real_failures_are_grouped_by_line(tmp_path, monkeypatch):
         ("AssertionError", "test_two.py:2"),
         ("KeyError", "test_two.py:5"),
     ]
+
+
+def test_suite_run_judges_only_the_target(tmp_path, monkeypatch):
+    (tmp_path / "test_two.py").write_text(
+        "import pytest\n"
+        "def test_good():\n    pass\n"
+        "def test_bad():\n    assert False\n"
+        "@pytest.mark.skip\ndef test_off():\n    pass\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    assert run_once("test_two.py::test_good", condition="suite").outcome == PASS
+    assert run_once("test_two.py::test_bad", condition="suite").outcome == FAIL
+    assert run_once("test_two.py::test_off").outcome == ERROR
+
+
+def test_fisher_separates_real_gaps_from_noise():
+    assert fisher_p(0, 20, 20, 20) < 0.001
+    assert fisher_p(5, 20, 7, 20) > 0.05

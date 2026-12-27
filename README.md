@@ -19,6 +19,7 @@ With a key in `.env` (copy `.env.example`): `set -a; source .env; set +a`
 
     python -m harness tests/test_local.py::test_slow_worker --runs 20
     python -m harness tests/test_local.py::test_slow_worker --analyze
+    python -m harness tests/test_order.py::test_reads_cache --runs 20 --conditions alone,suite,random
     pytest -m "not network"
 
 The network tests call jsonplaceholder, Open-Meteo, PokeAPI and httpbin.
@@ -28,6 +29,6 @@ Don't run them hundreds of times in a row: you may be rate limited.
 
 1. Repeat runs, pass ratio, timings (done)
 2. Failure fingerprints (done)
-3. Conditions: parallel, random order, CPU load
+3. Conditions: suite, random order, parallel, CPU load (done)
 4. Wait-time probing
 5. Agent that proposes a fix and verifies it
